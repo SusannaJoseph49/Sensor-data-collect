@@ -7,6 +7,7 @@ using the same remote path you specify to have the file stored under /mnt.
 
 import argparse
 import socket
+import struct
 import sys
 from pathlib import Path
 
@@ -21,12 +22,17 @@ def _send_file(conn: socket.socket, file_path: Path, chunk_size: int) -> None:
             conn.sendall(chunk)
 
 
-def run_server(host: str, port: int, file_path: Path, chunk_size: int) -> None:
+def run_server(host: str, port: int, file_path: Path, remote_path: str,
+               chunk_size: int) -> None:
     """Bind a TCP server socket and send file_path to the first connection."""
     file_size = file_path.stat().st_size
+    path_bytes = remote_path.encode("utf-8")
+    if not path_bytes or len(path_bytes) >= 256:
+        raise ValueError("Remote path must be 1-255 bytes once encoded in UTF-8.")
+
     print(
-        f"[PC] Ready to send '{file_path}' ({file_size} bytes). "
-        f"Waiting for chip connection on {host}:{port}..."
+        f"[PC] Ready to send '{file_path}' ({file_size} bytes) "
+        f"as '/mnt/{remote_path}'. Waiting for chip connection on {host}:{port}..."
     )
 
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server_sock:
@@ -36,7 +42,11 @@ def run_server(host: str, port: int, file_path: Path, chunk_size: int) -> None:
 
         conn, addr = server_sock.accept()
         with conn:
-            print(f"[PC] Chip connected from {addr[0]}:{addr[1]}. Sending file...")
+            print(f"[PC] Chip connected from {addr[0]}:{addr[1]}. Sending header...")
+            header = struct.pack("!HI", len(path_bytes), file_size)
+            conn.sendall(header)
+            conn.sendall(path_bytes)
+            print("[PC] Header sent. Streaming file...")
             _send_file(conn, file_path, chunk_size)
             print("[PC] File transfer finished.")
 
@@ -93,12 +103,12 @@ def main() -> None:
 
     remote_path = args.remote_path or file_path.name
     print(
-        f"[PC] Expecting chip call: sdc_recv_buf(\"{remote_path}\") "
-        f"(stored under /mnt/{remote_path})."
+        f"[PC] Expecting chip call: sdc_recv_buf(NULL) "
+        f"(path comes from stream as '{remote_path}')."
     )
 
     try:
-        run_server(args.host, args.port, file_path, args.chunk_size)
+        run_server(args.host, args.port, file_path, remote_path, args.chunk_size)
     except KeyboardInterrupt:
         print("\n[PC] Transfer aborted by user.")
     except OSError as exc:

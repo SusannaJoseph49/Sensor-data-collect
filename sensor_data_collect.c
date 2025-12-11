@@ -29,6 +29,7 @@
 #define SDC_RECV_TIMEOUT_SEC  5
 #define SDC_RECV_PATH_MAX     256
 #define SDC_DEFAULT_RECV_PATH "/mnt/sdc_recv.bin"
+#define SDC_RECV_HEADER_LEN   (sizeof(uint16_t) + sizeof(uint32_t))
 
 /* ---------------------------------------------------------------------- */
 /* Buffers and state tracking                                              */
@@ -58,6 +59,7 @@ static sdc_state_e g_sdc_state = SDC_UNINITIALIZED;
 const uint32_t g_magic_word = 0x70736667;
 static sdc_config_s g_sconfig;
 static char g_ip_addr[32] = {0};
+static int g_conn_proto = 0;
 
 /* ---------------------------------------------------------------------- */
 /* GLOBAL: structure for send thread                                      */
@@ -294,6 +296,7 @@ static int _set_conn_handler(sdc_init_config_s *config) {
     memset(&g_conn_handler.serv_addr, 0, sizeof(g_conn_handler.serv_addr));
     g_conn_handler.sock = -1;
     g_conn_handler.close = _close_sock;
+    g_conn_proto = config->proto;
 
     if (config->proto == 1) {
         g_conn_handler.create = _create_tcp_sock;
@@ -837,6 +840,54 @@ static int _ensure_parent_dirs(const char *absolute_path)
     return 0;
 }
 
+static int _wait_for_socket_readable(int sock)
+{
+    fd_set rfds;
+    FD_ZERO(&rfds);
+    FD_SET(sock, &rfds);
+
+    struct timeval timeout;
+    timeout.tv_sec = SDC_RECV_TIMEOUT_SEC;
+    timeout.tv_usec = 0;
+
+    int ready = select(sock + 1, &rfds, NULL, NULL, &timeout);
+    if (ready < 0) {
+        PD_LOG_ERROR_MSG("[SDC] select failed while waiting for data: %s\n",
+                         strerror(errno));
+        return -1;
+    }
+
+    if (ready == 0 || !FD_ISSET(sock, &rfds)) {
+        PD_LOG_ERROR_MSG("[SDC] Timeout waiting for incoming data.\n");
+        return 0;
+    }
+
+    return 1;
+}
+
+static int _recv_exact(sdc_conn_handler_s *hnd, uint8_t *buf, size_t len)
+{
+    size_t total = 0;
+
+    while (total < len) {
+        int wait_res = _wait_for_socket_readable(hnd->sock);
+        if (wait_res <= 0) {
+            return -1;
+        }
+
+        int bytes = hnd->recv(hnd, buf + total, (int32_t)(len - total));
+        if (bytes <= 0) {
+            PD_LOG_ERROR_MSG("[SDC] recv returned %d while expecting %zu bytes\n",
+                             bytes, len - total);
+            return -1;
+        }
+
+        total += (size_t)bytes;
+    }
+
+    return 0;
+}
+
 int sdc_recv_buf(const char *file_name)
 {
     if (g_sdc_state == SDC_UNINITIALIZED) {
@@ -849,8 +900,42 @@ int sdc_recv_buf(const char *file_name)
         return -1;
     }
 
+    if (g_conn_proto != 1) {
+        PD_LOG_ERROR_MSG("[SDC] sdc_recv_buf requires TCP (set proto=1).\n");
+        return -1;
+    }
+
+    uint8_t header[SDC_RECV_HEADER_LEN];
+    if (_recv_exact(&g_conn_handler, header, sizeof(header)) != 0) {
+        PD_LOG_ERROR_MSG("[SDC] Failed to read receive header.\n");
+        return -1;
+    }
+
+    uint16_t net_path_len;
+    uint32_t net_file_size;
+    memcpy(&net_path_len, header, sizeof(uint16_t));
+    memcpy(&net_file_size, header + sizeof(uint16_t), sizeof(uint32_t));
+
+    uint16_t path_len = ntohs(net_path_len);
+    uint32_t file_size = ntohl(net_file_size);
+
+    if (path_len == 0 || path_len >= SDC_RECV_PATH_MAX) {
+        PD_LOG_ERROR_MSG("[SDC] Invalid path length %u in receive header.\n",
+                         path_len);
+        return -1;
+    }
+
+    char remote_path[SDC_RECV_PATH_MAX];
+    if (_recv_exact(&g_conn_handler, (uint8_t *)remote_path, path_len) != 0) {
+        PD_LOG_ERROR_MSG("[SDC] Failed to read remote path from stream.\n");
+        return -1;
+    }
+    remote_path[path_len] = '\0';
+
+    const char *path_hint = (file_name && file_name[0]) ? file_name : remote_path;
+
     char resolved_path[SDC_RECV_PATH_MAX] = {0};
-    if (_resolve_mnt_path(file_name, resolved_path, sizeof(resolved_path)) != 0) {
+    if (_resolve_mnt_path(path_hint, resolved_path, sizeof(resolved_path)) != 0) {
         PD_LOG_ERROR_MSG("[SDC] Failed to resolve receive path.\n");
         return -1;
     }
@@ -870,63 +955,37 @@ int sdc_recv_buf(const char *file_name)
 
     uint8_t recv_buf[SDC_RECV_CHUNK_SIZE];
     uint32_t total_written = 0;
+    uint32_t remaining = file_size;
 
-    while (1) {
-        fd_set rfds;
-        FD_ZERO(&rfds);
-        FD_SET(g_conn_handler.sock, &rfds);
+    while (remaining > 0) {
+        size_t chunk =
+            (remaining > SDC_RECV_CHUNK_SIZE) ? SDC_RECV_CHUNK_SIZE : remaining;
 
-        struct timeval timeout;
-        timeout.tv_sec = SDC_RECV_TIMEOUT_SEC;
-        timeout.tv_usec = 0;
+        if (_recv_exact(&g_conn_handler, recv_buf, chunk) != 0) {
+            fclose(fp);
+            remove(resolved_path);
+            PD_LOG_ERROR_MSG("[SDC] Failed while receiving file payload.\n");
+            return -1;
+        }
 
-        int ready = select(g_conn_handler.sock + 1, &rfds, NULL, NULL, &timeout);
-        if (ready < 0) {
-            PD_LOG_ERROR_MSG("[SDC] select failed in sdc_recv_buf: %s\n",
-                             strerror(errno));
+        size_t written = fwrite(recv_buf, 1, chunk, fp);
+        if (written != chunk) {
+            PD_LOG_ERROR_MSG("[SDC] Failed to write %zu bytes to %s\n",
+                             chunk, resolved_path);
             fclose(fp);
             remove(resolved_path);
             return -1;
         }
 
-        if (ready == 0) {
-            // No more data available
-            break;
-        }
-
-        if (!FD_ISSET(g_conn_handler.sock, &rfds)) {
-            continue;
-        }
-
-        int bytes = g_conn_handler.recv(&g_conn_handler, recv_buf,
-                                        SDC_RECV_CHUNK_SIZE);
-        if (bytes < 0) {
-            fclose(fp);
-            remove(resolved_path);
-            return -1;
-        }
-
-        if (bytes == 0) {
-            // Connection was closed
-            break;
-        }
-
-        size_t written = fwrite(recv_buf, 1, (size_t)bytes, fp);
-        if (written != (size_t)bytes) {
-            PD_LOG_ERROR_MSG("[SDC] Failed to write %d bytes to %s\n",
-                             bytes, resolved_path);
-            fclose(fp);
-            remove(resolved_path);
-            return -1;
-        }
-
-        total_written += bytes;
+        total_written += (uint32_t)chunk;
+        remaining -= (uint32_t)chunk;
     }
 
     fclose(fp);
 
-    if (total_written == 0) {
-        PD_LOG_ERROR_MSG("[SDC] No data received; removing %s\n", resolved_path);
+    if (total_written != file_size) {
+        PD_LOG_ERROR_MSG("[SDC] Received %u bytes but expected %u\n",
+                         total_written, file_size);
         remove(resolved_path);
         return -1;
     }
