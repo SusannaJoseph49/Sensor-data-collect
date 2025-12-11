@@ -1,0 +1,2 @@
+* Server Module
+Placeholder documentation for the server folder.
