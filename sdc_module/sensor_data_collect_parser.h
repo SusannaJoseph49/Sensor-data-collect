@@ -4,7 +4,7 @@
 #include <string.h>
 
 #include "pd_log.h"
-#include "sensor_data_collect/sensor_data_collect.h"
+#include "sensor_data_collect/sensor_data_collect_public.h"
 
 #ifdef __cplusplus
 extern "C" {

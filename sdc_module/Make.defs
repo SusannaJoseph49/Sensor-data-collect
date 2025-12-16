@@ -1,0 +1,14 @@
+ifeq ($(CONFIG_AIFW_SENSOR_DATA_COLLECT), y)
+    MOD_CSRCS += sensor_data_collect_init.c
+    MOD_CSRCS += sensor_data_collect_send.c
+    MOD_CSRCS += sensor_data_collect_recv.c
+    MOD_CSRCS += sensor_data_collect_listener.c
+    MOD_CSRCS += sensor_data_collect_command.c
+    MOD_CSRCS += sensor_data_collect_connectivity_handler.c
+    MOD_CSRCS += sensor_data_collect_parser.c
+    MOD_CFLAGS += -I$(MOD_DIR)/src/sensor_data_collect/ \
+                  -I$(TOP_DIR)/apps/sensor_data_collect_example/
+
+    DEPPATH += --dep-path src/sensor_data_collect
+    VPATH += :src/sensor_data_collect
+endif

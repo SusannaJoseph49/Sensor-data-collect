@@ -2,7 +2,7 @@
 """
 Simple TCP helper that waits for a sensor-data-collect client to connect
 and streams a local binary file to it. The chip should call sdc_recv_buf()
-using the same remote path you specify to have the file stored under /mnt.
+and it will store the incoming payload using the path encoded in this stream.
 """
 
 import argparse
@@ -86,8 +86,8 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help=(
             "Path (relative to /mnt) where the chip should store the file. "
-            "Use the same string when calling sdc_recv_buf(). "
-            "If omitted, uses the file's name."
+            "This value is sent to the firmware, so the receive API does not "
+            "need any additional arguments. If omitted, uses the file's name."
         ),
     )
     return parser.parse_args()
@@ -103,7 +103,7 @@ def main() -> None:
 
     remote_path = args.remote_path or file_path.name
     print(
-        f"[PC] Expecting chip call: sdc_recv_buf(NULL) "
+        f"[PC] Expecting chip call: sdc_recv_buf() "
         f"(path comes from stream as '{remote_path}')."
     )
 

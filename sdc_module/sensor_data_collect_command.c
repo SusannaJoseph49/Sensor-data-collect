@@ -5,7 +5,7 @@
 #include <string.h>
 
 #include "pd_log.h"
-#include "sensor_data_collect/sensor_data_collect.h"
+#include "sensor_data_collect/sensor_data_collect_public.h"
 #include "sensor_data_collect/sensor_data_collect_parser.h"
 
 static int sdc_command_handler(sdc_config_s *config) {

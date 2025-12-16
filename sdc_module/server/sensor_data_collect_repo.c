@@ -1,7 +1,7 @@
 #include "sensor_data_collect_repo.h"
 #include <dirent.h>
 #include <netinet/in.h>
-#include <sensor_data_collect/sensor_data_collect.h>
+#include <sensor_data_collect/sensor_data_collect_public.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
